@@ -182,7 +182,7 @@
   <script>
     const appState = {
       language: localStorage.getItem('cf_language') || 'ro',
-      currentSection: 'dashboard',
+      currentSection: new URLSearchParams(location.search).get('section') === 'tasks' ? 'tasks' : 'dashboard',
       selectedTone: 'professional',
       advanced: { emoji: true, cta: true, hashtags: true },
       platformOutputs: {},
@@ -445,9 +445,96 @@
         </div>`;
       const bindSelect = (id,key) => { const el=document.getElementById(id); if(!el) return; if(el.tagName==='SELECT') el.value=appState.ui[key]; el.oninput=(e)=>{appState.ui[key]=e.target.value; renderTasks();}; };
       bindSelect('taskSearch','taskSearch'); bindSelect('taskSort','taskSort'); bindSelect('taskStatusFilter','taskStatusFilter'); bindSelect('taskPriorityFilter','taskPriorityFilter');
-      const bulkBtn = document.getElementById('bulkMarkFinished');
-      if (bulkBtn) bulkBtn.onclick = () => { const ids = [...document.querySelectorAll('.task-bulk:checked')].map(el => el.value); if (!ids.length) return; appState.tasks = appState.tasks.map(task => ids.includes(task.id) ? { ...task, status: 'finished' } : task); saveState(); renderTasks(); };
+      mountTaskTriage(section, sorted);
       document.getElementById('taskForm').onsubmit = (e) => { e.preventDefault(); const fd = new FormData(e.target); const payload = { id: crypto.randomUUID(), title: fd.get('title'), clientId: fd.get('clientId'), startDate: fd.get('startDate'), endDate: fd.get('endDate'), dueDate: fd.get('dueDate'), status: fd.get('status'), priority: fd.get('priority'), details: fd.get('details') }; const errors = validateTask(payload); if (errors.length) return alert(errors.join('\n')); appState.tasks.unshift(payload); saveState(); renderAll(); };
+    }
+    let lastTriage = null;
+    const triageText = (ro, en) => appState.language === 'ro' ? ro : en;
+    function mountTaskTriage(section, tasks) {
+      const shortcut = section.querySelector('#bulkMarkFinished');
+      if (!shortcut) return;
+      const panel = document.createElement('div');
+      const statuses = ['pending', 'onhold', 'finished'];
+      panel.className = 'stack space-bottom';
+      panel.innerHTML = `
+        <h4>${triageText('Triere în lot', 'Bulk triage')}</h4>
+        <label><input id="triageAll" type="checkbox"> ${triageText('Selectează sarcinile vizibile', 'Select visible tasks')}</label>
+        <label>${t('tasks.status')} <select id="triageStatus"><option value="">${triageText('Păstrează statusul', 'Keep status')}</option>${statuses.map(key => `<option value="${key}">${t('tasks.statuses.' + key)}</option>`).join('')}</select></label>
+        <label>${triageText('Responsabil nou (opțional)', 'New assignee (optional)')} <input id="triageOwner" maxlength="80"></label>
+        <div class="flex"><button type="button" class="secondary-btn" id="triagePreview">${triageText('Previzualizează', 'Preview changes')}</button>
+        <button type="button" class="primary-btn" id="triageApply" disabled>${triageText('Aplică', 'Apply')}</button>
+        <button type="button" class="secondary-btn" id="triageUndo" ${lastTriage ? '' : 'disabled'}>${triageText('Anulează ultima modificare', 'Undo last change')}</button></div>
+        <p id="triageStatusText" role="status"></p><ul id="triageChanges"></ul>`;
+      shortcut.replaceWith(panel);
+      const get = id => panel.querySelector('#' + id);
+      const checks = [...section.querySelectorAll('.task-bulk')];
+      const apply = get('triageApply');
+      const selectAll = get('triageAll');
+      const summary = get('triageStatusText');
+      const changes = get('triageChanges');
+      let proposal = [];
+      function invalidate() {
+        proposal = [];
+        apply.disabled = true;
+        changes.replaceChildren();
+        const count = checks.filter(check => check.checked).length;
+        selectAll.checked = count > 0 && count === checks.length;
+        selectAll.indeterminate = count > 0 && count < checks.length;
+        summary.textContent = `${count} ${triageText('selectate', 'selected')}`;
+      }
+      checks.forEach((check, index) => {
+        check.setAttribute('aria-label', triageText('Selectează ', 'Select ') + tasks[index].title);
+        check.addEventListener('change', invalidate);
+        if (tasks[index].assignee) {
+          const owner = document.createElement('div');
+          owner.className = 'small muted';
+          owner.textContent = tasks[index].assignee;
+          check.closest('tr').cells[1].append(owner);
+        }
+      });
+      selectAll.disabled = !checks.length;
+      selectAll.onchange = () => { checks.forEach(check => { check.checked = selectAll.checked; }); invalidate(); };
+      get('triageStatus').onchange = invalidate;
+      get('triageOwner').oninput = invalidate;
+      get('triagePreview').onclick = () => {
+        const status = get('triageStatus').value;
+        const assignee = get('triageOwner').value.trim();
+        proposal = tasks.filter((task, index) => checks[index].checked)
+          .filter(task => (status && task.status !== status) || (assignee && task.assignee !== assignee))
+          .map(task => ({ id: task.id, status: status || task.status, assignee: assignee || task.assignee }));
+        changes.replaceChildren(...proposal.map(change => {
+          const task = tasks.find(candidate => candidate.id === change.id);
+          const item = document.createElement('li');
+          const statusLabel = key => t('tasks.statuses.' + key);
+          item.textContent = `${task.title}: ${statusLabel(task.status)} → ${statusLabel(change.status)} · ${task.assignee || '—'} → ${change.assignee || '—'}`;
+          return item;
+        }));
+        summary.textContent = proposal.length ? `${proposal.length} ${triageText('modificări propuse', 'proposed changes')}` : triageText('Nu există modificări de aplicat.', 'There are no changes to apply.');
+        apply.disabled = !proposal.length;
+      };
+      apply.onclick = () => {
+        if (!proposal.length) return;
+        const byId = new Map(proposal.map(change => [change.id, change]));
+        lastTriage = appState.tasks.filter(task => byId.has(task.id))
+          .map(({ id, status, assignee }) => ({ id, status, assignee }));
+        appState.tasks = appState.tasks.map(task => byId.has(task.id) ? { ...task, ...byId.get(task.id) } : task);
+        saveState();
+        renderAll();
+        const message = document.getElementById('triageStatusText');
+        message.textContent = `${lastTriage.length} ${triageText('sarcini actualizate', 'tasks updated')}`;
+        document.getElementById('triageUndo').focus();
+      };
+      get('triageUndo').onclick = () => {
+        if (!lastTriage) return;
+        const byId = new Map(lastTriage.map(change => [change.id, change]));
+        appState.tasks = appState.tasks.map(task => byId.has(task.id) ? { ...task, ...byId.get(task.id) } : task);
+        lastTriage = null;
+        saveState();
+        renderAll();
+        document.getElementById('triageStatusText').textContent = triageText('Modificările au fost anulate.', 'Changes were undone.');
+        document.getElementById('triagePreview').focus();
+      };
+      invalidate();
     }
     function renderCalendar() {
       const section = document.getElementById('calendarSection');
@@ -576,7 +663,7 @@
     window.deleteClient = deleteClient; window.deleteTask = deleteTask; window.deleteTemplate = deleteTemplate; window.deleteReminder = deleteReminder; window.deleteTimeEntry = deleteTimeEntry; window.deleteInvoice = deleteInvoice; window.deletePortal = deletePortal; window.addPresetAutomations = addPresetAutomations; window.openInvoice = openInvoice; window.exportInvoicePdf = exportInvoicePdf; window.previewPortal = previewPortal;
     document.getElementById('languageBtn').onclick = () => { appState.language = appState.language === 'ro' ? 'en' : 'ro'; saveState(); renderAll(); };
     document.getElementById('seedBtn').onclick = seedDemoData;
-    document.getElementById('resetBtn').onclick = () => { appState.clients = []; appState.tasks = []; appState.platformOutputs = {}; appState.serviceTemplates = []; appState.reminders = []; appState.timeEntries = []; appState.invoices = []; appState.clientPortalLinks = []; appState.logo = { name:'ClientFlow', primary:'#7c5cff', secondary:'#50d4ff', image:'' }; saveState(); renderAll(); };
+    document.getElementById('resetBtn').onclick = () => { lastTriage = null; appState.clients = []; appState.tasks = []; appState.platformOutputs = {}; appState.serviceTemplates = []; appState.reminders = []; appState.timeEntries = []; appState.invoices = []; appState.clientPortalLinks = []; appState.logo = { name:'ClientFlow', primary:'#7c5cff', secondary:'#50d4ff', image:'' }; saveState(); renderAll(); };
     document.getElementById('mobileMenu').onclick = () => { document.getElementById('sidebar').classList.toggle('open'); };
     renderAll();
   </script>
