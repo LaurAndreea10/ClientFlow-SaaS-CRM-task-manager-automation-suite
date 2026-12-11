@@ -97,6 +97,24 @@ Track work efficiently and clearly.
   - `Finished`
 - Use priority scoring for better planning
 
+- Select visible tasks, preview status or assignee changes, then apply or undo the batch.
+
+#### Bulk triage benchmark
+
+A scripted Chromium check applied the same finished status and assignee to
+three pending tasks. Selecting all tasks and applying once took 5 actions.
+Repeating the same sequence for each task took 15 actions.
+
+| Viewport | Three individual updates | One batch |
+| --- | ---: | ---: |
+| 390 px | 0.41 s | 0.14 s |
+| 1280 px | 0.38 s | 0.13 s |
+
+Times are medians from three runs per mode in the same browser session.
+Measurements cover scripted interactions from selection through applying changes.
+This comparison uses synthetic tasks and measures automation time.
+
+
 ### 📅 Calendar View
 See your workload visually.
 
