@@ -403,7 +403,7 @@
           ].map(item => `<div class="card metric"><span class="label">${item.label}</span><span class="value">${item.value}</span><span class="delta">${item.delta}</span></div>`).join('')}
         </div>
         <div class="grid grid-2">
-          <div class="card"><h3>${t('dashboard.quick')}</h3>${urgentTasks.length ? urgentTasks.map(task => `<div class="task-card space-bottom"><h4>${task.title}</h4><div class="flex small muted"><span>${getClientName(task.clientId)}</span><span>•</span><span>${formatDate(task.dueDate)}</span><span>•</span><span>${t(`tasks.statuses.${task.status}`)}</span></div><div class="space-top small">${task.details || '-'}</div></div>`).join('') : `<div class="empty-state">${t('dashboard.empty')}</div>`}</div>
+          <div class="card"><h3>${t('dashboard.quick')}</h3>${urgentTasks.length ? urgentTasks.map(task => `<div class="task-card space-bottom"><h4>${escapeTaskText(task.title)}</h4><div class="flex small muted"><span>${getClientName(task.clientId)}</span><span>•</span><span>${formatDate(task.dueDate)}</span><span>•</span><span>${t(`tasks.statuses.${task.status}`)}</span></div><div class="space-top small">${escapeTaskText(task.details || '-')}</div></div>`).join('') : `<div class="empty-state">${t('dashboard.empty')}</div>`}</div>
           <div class="card"><h3>${t('dashboard.clients')}</h3>${latestClients.length ? latestClients.map(client => `<div class="client-card space-bottom"><h4>${client.name}</h4><div class="small muted">${client.company || '-'} • ${client.service || '-'}</div><div class="small space-top">${client.email || '-'} • ${client.phone || '-'}</div></div>`).join('') : `<div class="empty-state">${t('dashboard.empty')}</div>`}</div>
         </div>`;
     }
@@ -437,7 +437,7 @@
         return matchesQ && matchesStatus && matchesPriority;
       });
       const sorted = [...searched].sort((a,b)=> appState.ui.taskSort === 'dueAsc' ? String(a.dueDate).localeCompare(String(b.dueDate)) : String(b.dueDate).localeCompare(String(a.dueDate)));
-      const rows = sorted.map(task => `<tr><td><input type="checkbox" class="task-bulk" value="${task.id}" /></td><td>${task.title}</td><td>${getClientName(task.clientId)}</td><td>${formatDate(task.startDate)} → ${formatDate(task.endDate)}</td><td>${formatDate(task.dueDate)}</td><td><span class="status ${getStatusClass(task.status)}">${t(`tasks.statuses.${task.status}`)}</span></td><td>${t(`tasks.priorities.${task.priority}`)}</td><td>${scoreTask(task)}</td><td><button class="danger-btn" onclick="deleteTask('${task.id}')">${t('common.delete')}</button></td></tr>`).join('');
+      const rows = sorted.map(task => `<tr><td><input type="checkbox" class="task-bulk" value="${task.id}" /></td><td>${escapeTaskText(task.title)}</td><td>${getClientName(task.clientId)}</td><td>${formatDate(task.startDate)} → ${formatDate(task.endDate)}</td><td>${formatDate(task.dueDate)}</td><td><span class="status ${getStatusClass(task.status)}">${t(`tasks.statuses.${task.status}`)}</span></td><td>${t(`tasks.priorities.${task.priority}`)}</td><td>${scoreTask(task)}</td><td><button class="danger-btn" onclick="deleteTask('${task.id}')">${t('common.delete')}</button></td></tr>`).join('');
       section.innerHTML = `
         <div class="grid grid-2">
           <div class="card"><h3>${t('tasks.addTitle')}</h3><form id="taskForm"><div class="field"><label>${t('tasks.taskName')}</label><input name="title" required /></div><div class="form-grid"><div class="field"><label>${t('tasks.client')}</label><select name="clientId">${clientOptions || '<option value="">-</option>'}</select></div><div class="field"><label>${t('tasks.status')}</label><select name="status"><option value="pending">${t('tasks.statuses.pending')}</option><option value="onhold">${t('tasks.statuses.onhold')}</option><option value="finished">${t('tasks.statuses.finished')}</option></select></div><div class="field"><label>${t('tasks.start')}</label><input name="startDate" type="date" /></div><div class="field"><label>${t('tasks.end')}</label><input name="endDate" type="date" /></div><div class="field"><label>${t('tasks.due')}</label><input name="dueDate" type="date" /></div><div class="field"><label>${t('tasks.priority')}</label><select name="priority"><option value="low">${t('tasks.priorities.low')}</option><option value="medium">${t('tasks.priorities.medium')}</option><option value="high">${t('tasks.priorities.high')}</option></select></div></div><div class="field"><label>${t('tasks.details')}</label><textarea name="details"></textarea></div><button class="primary-btn" type="submit">${t('tasks.addBtn')}</button></form></div>
@@ -446,9 +446,12 @@
       const bindSelect = (id,key) => { const el=document.getElementById(id); if(!el) return; if(el.tagName==='SELECT') el.value=appState.ui[key]; el.oninput=(e)=>{appState.ui[key]=e.target.value; renderTasks();}; };
       bindSelect('taskSearch','taskSearch'); bindSelect('taskSort','taskSort'); bindSelect('taskStatusFilter','taskStatusFilter'); bindSelect('taskPriorityFilter','taskPriorityFilter');
       mountTaskTriage(section, sorted);
+      mountFollowupImport(section);
       document.getElementById('taskForm').onsubmit = (e) => { e.preventDefault(); const fd = new FormData(e.target); const payload = { id: crypto.randomUUID(), title: fd.get('title'), clientId: fd.get('clientId'), startDate: fd.get('startDate'), endDate: fd.get('endDate'), dueDate: fd.get('dueDate'), status: fd.get('status'), priority: fd.get('priority'), details: fd.get('details') }; const errors = validateTask(payload); if (errors.length) return alert(errors.join('\n')); appState.tasks.unshift(payload); saveState(); renderAll(); };
     }
     let lastTriage = null;
+    const escapeTaskText = value => String(value ?? '').replace(/[&<>"']/g, char =>
+      ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'})[char]);
     const triageText = (ro, en) => appState.language === 'ro' ? ro : en;
     function mountTaskTriage(section, tasks) {
       const shortcut = section.querySelector('#bulkMarkFinished');
@@ -536,11 +539,142 @@
       };
       invalidate();
     }
+    function parseFollowupCsv(text) {
+      const rows = [];
+      let row = [], value = '', quoted = false, closed = false;
+      const pushField = () => { row.push(value); value = ''; closed = false; };
+      const pushRow = () => { pushField(); if (row.some(cell => cell.trim())) rows.push(row); row = []; };
+      for (let i = 0; i < text.length; i++) {
+        const c = text[i];
+        if (quoted) {
+          if (c === '"' && text[i + 1] === '"') { value += '"'; i++; }
+          else if (c === '"') { quoted = false; closed = true; }
+          else value += c;
+        } else if (c === ',') pushField();
+        else if (c === '\r' || c === '\n') {
+          if (c === '\r' && text[i + 1] === '\n') i++;
+          pushRow();
+        } else if (c === '"' && !value && !closed) quoted = true;
+        else if (closed || c === '"') throw new Error('csv');
+        else value += c;
+      }
+      if (quoted) throw new Error('csv');
+      pushRow();
+      const columns = rows.shift()?.map(cell => cell.trim().toLowerCase());
+      const required = ['lead', 'company', 'stage', 'score', 'reason', 'published_at'];
+      if (!columns || required.some(name => !columns.includes(name)) || new Set(columns).size !== columns.length || !rows.length || rows.length > 2000) throw new Error('csv');
+      const decode = value => value.replace(/^'(?=[\t\r ]*[=+@-])/, '').trim();
+      const normalize = value => value.normalize('NFKC').toLowerCase().replace(/\s+/gu, ' ');
+      return rows.map((cells, index) => {
+        if (cells.length !== columns.length) throw new Error('row ' + (index + 2));
+        const get = name => decode(cells[columns.indexOf(name)] ?? '');
+        const lead = get('lead'), company = get('company'), stage = get('stage');
+        const scoreText = get('score'), reason = get('reason'), publishedAt = get('published_at');
+        if (!lead || lead.length > 200 || company.length > 200 || reason.length > 2000 ||
+            !['Lead', 'MQL', 'SQL'].includes(stage) || !/^\d{1,3}$/.test(scoreText) || Number(scoreText) > 100 ||
+            !Number.isFinite(Date.parse(publishedAt))) throw new Error('row ' + (index + 2));
+        return { key: JSON.stringify([normalize(lead), normalize(company)]),
+          lead, company, stage, score: Number(scoreText), reason, publishedAt };
+      });
+    }
+
+    function splitFollowups(rows, existingTasks) {
+      const seen = new Set(existingTasks.map(task => task.followupKey).filter(Boolean));
+      const newRows = [], duplicates = [];
+      for (const row of rows) {
+        if (seen.has(row.key)) duplicates.push(row);
+        else { seen.add(row.key); newRows.push(row); }
+      }
+      return { newRows, duplicates };
+    }
+
+    function mountFollowupImport(section) {
+      const importPanel = document.createElement('section');
+      importPanel.className = 'card space-bottom';
+      importPanel.id = 'followupImport';
+      importPanel.innerHTML = `
+        <h3>${triageText('Importă coada de follow-up', 'Import follow-up queue')}</h3>
+        <p class="small muted">${triageText('Alege CSV-ul exportat din Lead Scoring Studio. Sarcinile sunt salvate în acest browser.', 'Choose the CSV exported from Lead Scoring Studio. Tasks are saved in this browser.')}</p>
+        <div class="field"><label for="followupFile">${triageText('Fișier CSV', 'CSV file')}</label><input id="followupFile" type="file" accept=".csv,text/csv"></div>
+        <p id="followupSummary" role="status"></p><ul id="followupRows"></ul>
+        <button id="followupConfirm" type="button" class="primary-btn" disabled>${triageText('Creează sarcinile noi', 'Create new tasks')}</button>`;
+      section.prepend(importPanel);
+      const fileInput = importPanel.querySelector('#followupFile');
+      const confirm = importPanel.querySelector('#followupConfirm');
+      const summary = importPanel.querySelector('#followupSummary');
+      const list = importPanel.querySelector('#followupRows');
+      let rows = [], request = 0;
+      function preview(tasks) {
+        const { newRows, duplicates } = splitFollowups(rows, tasks);
+        summary.textContent = triageText(
+          `${newRows.length} sarcini noi · ${duplicates.length} rânduri duplicate`,
+          `${newRows.length} new tasks · ${duplicates.length} duplicate rows`
+        );
+        list.replaceChildren(...newRows.slice(0, 10).map(row => {
+          const item = document.createElement('li');
+          item.textContent = `${row.lead}${row.company ? ' · ' + row.company : ''} · ${row.stage} (${row.score})`;
+          return item;
+        }));
+        confirm.disabled = newRows.length === 0;
+      }
+      fileInput.onchange = async () => {
+        const id = ++request;
+        const file = fileInput.files[0];
+        rows = [];
+        confirm.disabled = true;
+        list.replaceChildren();
+        summary.textContent = '';
+        if (!file) return;
+        try {
+          if (file.size > 2_000_000) throw new Error('size');
+          const parsed = parseFollowupCsv((await file.text()).replace(/^\uFEFF/, ''));
+          if (id !== request || !importPanel.isConnected) return;
+          rows = parsed;
+          preview(appState.tasks);
+        } catch {
+          if (id === request) summary.textContent = triageText('Import invalid. Folosește un CSV valid de follow-up de maximum 2 MB.', 'Invalid import. Use a valid follow-up CSV up to 2 MB.');
+        }
+      };
+      confirm.onclick = () => {
+        try {
+          const latest = JSON.parse(localStorage.getItem('cf_tasks') || '[]');
+          const { newRows } = splitFollowups(rows, latest);
+          if (!newRows.length) { preview(latest); return; }
+          const tasks = newRows.map(row => ({
+            id: crypto.randomUUID(), title: `Follow-up: ${row.lead}${row.company ? ' · ' + row.company : ''}`,
+            clientId: '', startDate: '', endDate: '', dueDate: '', status: 'pending',
+            priority: row.stage === 'SQL' ? 'high' : row.stage === 'MQL' ? 'medium' : 'low',
+            details: [`Lead Scoring Studio · ${row.stage} · ${row.score}/100`, row.reason, row.publishedAt].filter(Boolean).join('\n'),
+            followupKey: row.key
+          }));
+          const next = [...tasks, ...latest];
+          localStorage.setItem('cf_tasks', JSON.stringify(next));
+          appState.tasks = next;
+          appState.ui.taskSearch = '';
+          appState.ui.taskStatusFilter = 'all';
+          appState.ui.taskPriorityFilter = 'all';
+          renderAll();
+          const newIds = new Set(tasks.map(task => task.id));
+          const selected = [...document.querySelectorAll('#tasksSection .task-bulk')].filter(check => newIds.has(check.value));
+          selected.forEach(check => { check.checked = true; });
+          selected[0]?.dispatchEvent(new Event('change'));
+          const status = document.getElementById('followupSummary');
+          status.textContent = triageText(
+            `${tasks.length} sarcini create și selectate pentru atribuirea în lot.`,
+            `${tasks.length} tasks created and selected for bulk assignment.`
+          );
+          document.getElementById('followupFile').focus();
+        } catch {
+          summary.textContent = triageText('Sarcinile nu au putut fi salvate.', 'The tasks could not be saved.');
+        }
+      };
+    }
+
     function renderCalendar() {
       const section = document.getElementById('calendarSection');
       const now = new Date(), year = now.getFullYear(), month = now.getMonth(); const first = new Date(year, month, 1), last = new Date(year, month + 1, 0); const firstDay = (first.getDay() + 6) % 7; const totalDays = last.getDate(); const monthLabel = `${t('calendar.monthNames')[month]} ${year}`; const dayNames = t('calendar.days').map(d => `<div class="day-name">${d}</div>`).join(''); let cells = '';
       for (let i = 0; i < firstDay; i++) cells += `<div class="day-cell"></div>`;
-      for (let d = 1; d <= totalDays; d++) { const dateStr = new Date(year, month, d).toISOString().split('T')[0]; const tasksForDay = appState.tasks.filter(task => task.dueDate === dateStr || task.startDate === dateStr || task.endDate === dateStr); const isToday = d === now.getDate(); cells += `<div class="day-cell ${tasksForDay.length ? 'has-task' : ''} ${isToday ? 'today' : ''}"><div class="day-num">${d}</div>${tasksForDay.slice(0, 2).map(task => `<div class="small"><span class="day-task-dot"></span>${clipText(task.title, 16)}</div>`).join('')}</div>`; }
+      for (let d = 1; d <= totalDays; d++) { const dateStr = new Date(year, month, d).toISOString().split('T')[0]; const tasksForDay = appState.tasks.filter(task => task.dueDate === dateStr || task.startDate === dateStr || task.endDate === dateStr); const isToday = d === now.getDate(); cells += `<div class="day-cell ${tasksForDay.length ? 'has-task' : ''} ${isToday ? 'today' : ''}"><div class="day-num">${d}</div>${tasksForDay.slice(0, 2).map(task => `<div class="small"><span class="day-task-dot"></span>${escapeTaskText(clipText(task.title, 16))}</div>`).join('')}</div>`; }
       section.innerHTML = `<div class="card"><h3>${t('calendar.title')}</h3><p class="muted">${t('calendar.subtitle')}</p><div class="task-card space-bottom"><strong>${monthLabel}</strong></div><div class="calendar">${dayNames}${cells}</div></div>`;
     }
     function renderContentStudio() {
@@ -608,7 +742,7 @@
     function renderTimeTracking() {
       const section = document.getElementById('timeSection');
       const clientOptions = appState.clients.map(client => `<option value="${client.id}">${client.name}</option>`).join('');
-      const taskOptions = appState.tasks.map(task => `<option value="${task.id}">${task.title}</option>`).join('');
+      const taskOptions = appState.tasks.map(task => `<option value="${task.id}">${escapeTaskText(task.title)}</option>`).join('');
       const totalHours = appState.timeEntries.reduce((sum, item) => sum + Number(item.hours || 0), 0).toFixed(1);
       section.innerHTML = `<div class="grid grid-2"><div class="card"><h3>${t('time.add')}</h3><form id="timeForm"><div class="form-grid"><div class="field"><label>${t('tasks.client')}</label><select name="clientId">${clientOptions}</select></div><div class="field"><label>${t('tasks.taskName')}</label><select name="taskId">${taskOptions}</select></div><div class="field"><label>${t('time.hours')}</label><input name="hours" type="number" step="0.1" required /></div><div class="field"><label>${t('automation.date')}</label><input name="date" type="date" required /></div></div><div class="field"><label>${t('time.description')}</label><textarea name="description"></textarea></div><button class="primary-btn" type="submit">${t('common.save')}</button></form></div><div class="card"><h3>${t('time.title')}</h3><div class="task-card space-bottom"><strong>${t('time.total')}: ${totalHours}h</strong></div>${appState.timeEntries.length ? appState.timeEntries.map(item => `<div class="task-card space-bottom"><div class="flex" style="justify-content:space-between;align-items:flex-start"><div><h4>${getClientName(item.clientId)} • ${Number(item.hours).toFixed(1)}h</h4><div class="small muted">${formatDate(item.date)}</div></div><button class="danger-btn" onclick="deleteTimeEntry('${item.id}')">${t('common.delete')}</button></div><div class="small space-top">${item.description || '-'}</div></div>`).join('') : `<div class="empty-state">${t('common.empty')}</div>`}</div></div>`;
       document.getElementById('timeForm').onsubmit = (e) => { e.preventDefault(); const fd = new FormData(e.target); appState.timeEntries.unshift({ id: crypto.randomUUID(), clientId: fd.get('clientId'), taskId: fd.get('taskId'), hours: fd.get('hours'), date: fd.get('date'), description: fd.get('description') }); saveState(); renderAll(); };
@@ -648,7 +782,7 @@
     }
     function portalHTML(link) {
       const client = appState.clients.find(c => c.id === link.clientId); const clientTasks = appState.tasks.filter(t => t.clientId === link.clientId); const clientInvoices = appState.invoices.filter(i => i.clientId === link.clientId);
-      return `<div class="portal-card" style="background:#fff;color:#111827"><div class="flex" style="justify-content:space-between;align-items:flex-start"><div><h4 style="color:#111827">${client?.name || '-'}</h4><div class="small" style="color:#6b7280">${client?.company || ''}</div></div><div style="padding:8px 12px;border-radius:999px;background:${appState.logo.primary};color:#fff">Portal</div></div><div class="space-top" style="color:#111827"><strong>${appState.language === 'ro' ? 'Task-uri active' : 'Active tasks'}:</strong><ul>${clientTasks.map(task => `<li>${task.title} — ${t(`tasks.statuses.${task.status}`)}</li>`).join('') || '<li>-</li>'}</ul></div><div class="space-top" style="color:#111827"><strong>${appState.language === 'ro' ? 'Facturi' : 'Invoices'}:</strong><ul>${clientInvoices.map(inv => `<li>${inv.number} — ${inv.amount} — ${inv.status}</li>`).join('') || '<li>-</li>'}</ul></div><div class="space-top small" style="color:#6b7280">${link.publicUrl}</div></div>`;
+      return `<div class="portal-card" style="background:#fff;color:#111827"><div class="flex" style="justify-content:space-between;align-items:flex-start"><div><h4 style="color:#111827">${client?.name || '-'}</h4><div class="small" style="color:#6b7280">${client?.company || ''}</div></div><div style="padding:8px 12px;border-radius:999px;background:${appState.logo.primary};color:#fff">Portal</div></div><div class="space-top" style="color:#111827"><strong>${appState.language === 'ro' ? 'Task-uri active' : 'Active tasks'}:</strong><ul>${clientTasks.map(task => `<li>${escapeTaskText(task.title)} — ${t(`tasks.statuses.${task.status}`)}</li>`).join('') || '<li>-</li>'}</ul></div><div class="space-top" style="color:#111827"><strong>${appState.language === 'ro' ? 'Facturi' : 'Invoices'}:</strong><ul>${clientInvoices.map(inv => `<li>${inv.number} — ${inv.amount} — ${inv.status}</li>`).join('') || '<li>-</li>'}</ul></div><div class="space-top small" style="color:#6b7280">${link.publicUrl}</div></div>`;
     }
     function previewPortal(id) { const portal = appState.clientPortalLinks.find(p => p.id === id); const mount = document.getElementById('portalPreviewMount'); if (mount && portal) mount.innerHTML = portalHTML(portal); }
     function renderVisibility() { sections.forEach(section => document.getElementById(section + 'Section').classList.toggle('active', appState.currentSection === section)); }
